@@ -1,0 +1,23 @@
+[comet]
+python = 'F:\Machine Translation\.venv\Scripts\python.exe'
+cwd = 'F:\Machine Translation'
+model = 'Unbabel/wmt22-cometkiwi-da'
+revision = '1ad785194e391eebc6c53e2d0776cada8f83179a'
+batch_size = 1
+
+[metricx]
+python = 'F:\MetricX Google\metricx\venv\Scripts\python.exe'
+cwd = 'F:\MetricX Google\metricx'
+model = 'google/metricx-24-hybrid-large-v2p6'
+revision = '51e875ba5c525c81627cfd135ee10f43c87dce00'
+tokenizer = 'google/mt5-xl'
+max_input_length = 1536
+batch_size = 1
+
+[storage]
+runtime = 'runtime'
+results = 'results'
+cache = 'cache'
+
+[execution]
+timeout_seconds = 7200
