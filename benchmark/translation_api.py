@@ -86,22 +86,12 @@ def request_headers(connection):
     return headers
 
 
-def error_message(status, body, secret):
+def error_message(status):
     explanations = {400:'Сервер не принял формат или параметры запроса. Проверьте формат API и лимит ответа.',401:'Не принят ключ или токен. Проверьте авторизацию.',403:'Нет прав на эту модель или сервис. Проверьте права ключа.',404:'Метод API или модель не найдены. Проверьте полный URL и идентификатор модели.',408:'Сервер не успел обработать запрос.',413:'Сегмент не помещается в запрос. Текст не был обрезан.',422:'Сервер не принял параметры запроса. Проверьте выбранный формат API.',429:'Превышен лимит запросов или квота. Повторите неудачные запросы позже.',500:'Внутренняя ошибка сервера модели.',502:'Сервис модели временно недоступен.',503:'Модель или сервис пока недоступны.',504:'Сервер модели превысил время ожидания.'}
     message = f'HTTP {status}: '+explanations.get(status, 'Запрос к модели завершился ошибкой.')
     if 300 <= status < 400:
         return f'HTTP {status}: URL перенаправляет запрос. Укажите конечный адрес метода API; перенаправление с ключом не выполнялось.'
-    try:
-        raw = json.loads(body)
-        detail = raw.get('error', raw.get('message',''))
-        if isinstance(detail, dict):
-            detail = detail.get('message','')
-        if isinstance(detail, str) and detail:
-            if secret:
-                detail = detail.replace(secret, '[ключ скрыт]')
-            message += ' Ответ сервера: '+detail[:500]
-    except (ValueError, AttributeError):
-        pass
+    # Remote error bodies may echo authentication headers or input text.
     return message
 
 
@@ -166,7 +156,7 @@ def http_post(connection, payload, timeout, cancel):
             raise TimeoutError()
         body = b''.join(parts).decode('utf-8')
         if response.status != 200:
-            raise TranslationError(error_message(response.status, body, connection.secret))
+            raise TranslationError(error_message(response.status))
         try:
             return json.loads(body)
         except ValueError as exc:

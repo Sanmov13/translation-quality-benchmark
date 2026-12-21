@@ -1,4 +1,6 @@
 import html
+from benchmark.corpus import scored_table
+from benchmark.results import labels
 import json
 from pathlib import Path
 
@@ -37,7 +39,7 @@ def table(rows, marks=None):
             value = row[key]
             numeric = type(value) in (float, int)
             best = marks and (row.get('Сегмент'), key) in marks
-            display = f'{value:.3f}' if isinstance(value, float) else str(value)
+            display = '—' if value is None else f'{value:.3f}' if isinstance(value, float) else str(value)
             if best:
                 display += ' ★ лучшая' + (' (равенство)' if marks[(row['Сегмент'], key)] else '')
             classes = ('number ' if numeric else '') + ('best' if best else '')
@@ -49,6 +51,7 @@ def table(rows, marks=None):
 
 def render_results(dataset, state):
     scores = state['scores']
+    metric_labels=labels(dataset)
     if not scores:
         return
     st.subheader('Результаты оценки')
@@ -67,28 +70,30 @@ def render_results(dataset, state):
             with columns[index % len(columns)]:
                 with st.container(border=True):
                     st.subheader(row['Модель'])
+                    if 'Индекс направления, %' in row:
+                        st.metric('Индекс направления', f"{row['Индекс направления, %']:.2f}%")
                     for metric in ('metricx', 'comet'):
                         if metric in scores:
-                            label = 'MetricX' if metric == 'metricx' else 'CometKiwi'
-                            st.metric(LABELS[metric], f'{row[label+": среднее"]:.3f}')
+                            label = metric_labels[metric].split(' —')[0]
+                            st.metric(metric_labels[metric], f'{row[label+": среднее"]:.3f}')
                             st.caption(f'Место: {row[label+": место"]} · {state["origins"].get(metric, {}).get(row["Модель"], "")}')
         table(summaries)
         for metric in scores:
             ties = sum(len(segment_leaders(scores, metric, i)) > 1 for i in range(dataset.count))
-            st.caption(f'{LABELS[metric]}: сегментов с равными лучшими оценками — {ties}')
+            st.caption(f'{metric_labels[metric]}: сегментов с равными лучшими оценками — {ties}')
     with tabs[1]:
         filters = st.multiselect('Фильтры (одновременно выбранные условия применяются вместе)', ['Переводы отличаются', 'Метрики расходятся', 'Есть равные оценки', 'Пустые сегменты / предупреждения'], key='filters')
         filter_keys = {'Переводы отличаются': 'different', 'Метрики расходятся': 'disagree', 'Есть равные оценки': 'equal', 'Пустые сегменты / предупреждения': 'warning'}
         options = ['По номеру сегмента']
         for metric in scores:
-            options += [f'Наибольшая разница: {LABELS[metric]}', f'По оценке: {LABELS[metric]}']
+            options += [f'Наибольшая разница: {metric_labels[metric]}', f'По оценке: {metric_labels[metric]}']
         sort = st.selectbox('Сортировка', options, key='sort')
         model = st.selectbox('Модель для сортировки по оценке', list(dataset.translations), key='sort_model')
         indices = [i for i in range(dataset.count) if all(segment_flags(dataset, scores, i)[filter_keys[f]] for f in filters)]
         for metric in scores:
-            if sort == f'Наибольшая разница: {LABELS[metric]}':
+            if sort == f'Наибольшая разница: {metric_labels[metric]}':
                 indices.sort(key=lambda i: (-(max(v[i] for v in scores[metric].values())-min(v[i] for v in scores[metric].values())), i))
-            elif sort == f'По оценке: {LABELS[metric]}':
+            elif sort == f'По оценке: {metric_labels[metric]}':
                 indices.sort(key=lambda i: (scores[metric][model][i] * (1 if metric == 'metricx' else -1), i))
         page = st.number_input('Страница (по 50 сегментов)', min_value=1, max_value=max(1, (len(indices)+49)//50), value=1, key='page')
         visible = indices[(page-1)*50:page*50]
@@ -98,7 +103,7 @@ def render_results(dataset, state):
             for metric in scores:
                 winners = segment_leaders(scores, metric, i)
                 for name in winners:
-                    label = 'MetricX' if metric == 'metricx' else 'CometKiwi'
+                    label = metric_labels[metric].split(' —')[0]
                     marks[(i+1, f'{name}: {label}')] = len(winners) > 1
         table(segment_rows(dataset, scores, visible), marks)
     pair_rows = []
@@ -114,7 +119,7 @@ def render_results(dataset, state):
                     continue
                 counts, rows = comparison(dataset, scores, a, b, metric)
                 pair_rows.extend(rows)
-                st.markdown('**'+LABELS[metric]+'**')
+                st.markdown('**'+metric_labels[metric]+'**')
                 st.write(f'{a} лучше: {counts["first"]} · {b} лучше: {counts["second"]} · Равные оценки: {counts["ties"]}')
                 st.caption('10 сегментов с наибольшей абсолютной разницей. Знак разницы: первая оценка минус вторая.')
                 table(rows[:10])
@@ -141,16 +146,18 @@ def render_results(dataset, state):
 
 
 st.title('Бенчмарк качества машинного перевода')
-st.caption('Локальная оценка без эталона · вычисления на CPU')
+st.caption('Локальная оценка переводов · вычисления на CPU')
 job = st.session_state.get('job')
 experiment = st.session_state.get('experiment')
 running = bool((job and not job.snapshot()['finished']) or (experiment and not experiment.snapshot()['finished']))
 workflow = st.radio('Режим работы',['Оценить готовые переводы','Получить переводы от моделей'],key='workflow',horizontal=True,disabled=running)
 st.subheader('Языки и метрики')
-selected = st.multiselect('Метрики', ['CometKiwi — больше лучше', 'MetricX — меньше лучше'], default=['CometKiwi — больше лучше', 'MetricX — меньше лучше'], disabled=running)
-metric_codes = [('comet' if name.startswith('Comet') else 'metricx') for name in selected]
+reference_mode = st.toggle('Корпус с эталонами',key='reference_mode',disabled=running)
+metric_options = ['COMET DA — больше лучше' if reference_mode else LABELS['comet'], LABELS['metricx']]
+selected = st.multiselect('Метрики', metric_options, default=metric_options, disabled=running,key='ref_metrics' if reference_mode else 'qe_metrics')
+metric_codes = [('comet' if name.startswith(('Comet','COMET')) else 'metricx') for name in selected]
 if workflow=='Получить переводы от моделей':
-    render_generation(metric_codes,render_results,table)
+    render_generation(metric_codes,render_results,table,reference_mode)
     st.stop()
 language_codes = available_languages(metric_codes)
 for key, fallback in [('source_language', 'ru'), ('target_language', 'en')]:
@@ -164,10 +171,14 @@ if same_language:
     st.error('Выберите разные языки оригинала и перевода.')
 st.caption(f'Доступно языков: {len(language_codes)}. При выборе обеих метрик доступны общие языки. Выбранные языки сохраняются в результатах и экспорте.')
 st.subheader('1. Загрузка файлов')
-mode = st.radio('Формат входных данных', ['TXT: исходный файл и переводы', 'CSV / XLSX: общая таблица', 'DOCX: исходный файл и переводы', 'DOCX: общая таблица'],key='input_format',horizontal=True, disabled=running)
+mode = "reference" if reference_mode else st.radio('Формат входных данных', ['TXT: исходный файл и переводы', 'CSV / XLSX: общая таблица', 'DOCX: исходный файл и переводы', 'DOCX: общая таблица'],key='input_format',horizontal=True, disabled=running)
 dataset = None
 try:
-    if mode.startswith('TXT'):
+    if reference_mode:
+        uploaded = st.file_uploader('Таблица с колонками id, source, reference и переводами моделей',type=['csv','xlsx','docx'],disabled=running)
+        if uploaded:
+            dataset = scored_table(uploaded.name,uploaded.getvalue(),source_language,target_language)
+    elif mode.startswith('TXT'):
         columns = st.columns(2)
         src = columns[0].file_uploader('Исходные сегменты (UTF-8)', type=['txt'], disabled=running)
         translations = columns[1].file_uploader('Переводы: один файл на модель', type=['txt'], accept_multiple_files=True, disabled=running)
@@ -202,15 +213,15 @@ if dataset:
     if dataset.warnings:
         st.warning('Обнаружены пустые сегменты. Строки сохранены; оценка возможна после проверки предупреждений.')
         table([{'Сегмент': n, 'Столбец': name, 'Проблема': message} for n, name, message in dataset.warnings])
-else:
+elif not reference_mode:
     st.info('Загрузите исходные тексты и варианты перевода. Таблица: первый столбец source; TXT: строка — сегмент; DOCX: абзац — сегмент.')
 
 st.subheader('2. Выбор метрик и запуск')
-st.caption('При выборе обеих метрик: сначала CometKiwi, затем MetricX.')
+st.caption('Для индекса выберите MetricX. При выборе обеих метрик первая завершится до запуска второй.')
 checked = st.checkbox('Я проверил(а) порядок сегментов и предупреждения', disabled=running)
 if st.button('Запустить оценку', type='primary', disabled=running or dataset is None or not selected or not checked or same_language):
     try:
-        st.session_state.job = Job(dataset, [('comet' if name.startswith('Comet') else 'metricx') for name in selected]).start()
+        st.session_state.job = Job(dataset, [('comet' if name.startswith(('Comet','COMET')) else 'metricx') for name in selected]).start()
         st.rerun()
     except Exception as exc:
         st.error(f'Не удалось начать расчёт: {exc}. Проверьте config.toml и права записи в папку проекта.')
@@ -224,7 +235,7 @@ def job_view():
     state = current.snapshot()
     st.write('Статус: '+state['status'])
     if state['active']:
-        st.write(LABELS[state['active']])
+        st.write(labels(current.dataset)[state['active']])
         st.progress(min(1.0, state['done']/state['total']) if state['total'] else 0.0)
         eta = 'оценивается после начала обработки' if state['eta'] is None else f'примерно {state["eta"]:.0f} с'
         st.caption(f'Обработано пар «сегмент–модель»: {state["done"]}/{state["total"]} · Осталось: {state["total"]-state["done"]} · Время: {eta}')

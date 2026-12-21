@@ -5,7 +5,9 @@ import threading
 import time
 import uuid
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
+from .corpus import validate_refs
+from .index import report
 from pathlib import Path
 
 from .config import read_config
@@ -25,6 +27,12 @@ class SourceCase:
     target_language: str
     sources: tuple[str, ...]
     filename: str = ''
+    references: tuple[str, ...] = ()
+    segment_ids: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.references or self.segment_ids:
+            validate_refs(self.sources,self.references,self.segment_ids)
 
     @property
     def label(self):
@@ -45,9 +53,12 @@ class Experiment:
                 raise ValueError('Неверная версия или идентификатор эксперимента.')
             obj = cls.__new__(cls)
             obj.id,obj.config,obj.directory = raw['id'],config,path.parent
-            obj.cases = tuple(SourceCase(**{**case,'sources':tuple(case['sources'])}) for case in raw['cases'])
+            obj.cases = tuple(SourceCase(**{**case,'sources':tuple(case['sources']),
+                'references':tuple(case.get('references',())), 'segment_ids':tuple(case.get('segment_ids',()))}) for case in raw['cases'])
             obj.connections = tuple(Connection(**{**item,'languages':tuple(item.get('languages',()))}) for item in raw['connections'])
             obj.settings = GenerationSettings(**raw['settings']).validate()
+            if any(c.references for c in obj.cases) and (not all(c.references for c in obj.cases) or len({(c.source_language,c.target_language) for c in obj.cases})!=len(obj.cases)):
+                raise ValueError('Некорректные идентификаторы направлений.')
             obj.metrics = tuple(raw['metrics'])
             if any(metric not in ('comet','metricx') for metric in obj.metrics):
                 raise ValueError('Неизвестная метрика в сохранённом эксперименте.')
@@ -73,6 +84,10 @@ class Experiment:
                             raise ValueError('Нарушено соответствие сохранённых переводов сегментам.')
                 evaluation = obj.evaluations.get(case.id)
                 if evaluation:
+                    if not isinstance(evaluation.get('id'),str) or len(evaluation['id'])!=32 or any(ch not in '0123456789abcdef' for ch in evaluation['id']):
+                        raise ValueError('Некорректный идентификатор оценки.')
+                    if any(name not in {c.name for c in obj.connections} for name in evaluation.get('evaluated_models', [])):
+                        raise ValueError('Неизвестная модель в отчёте.')
                     for metric,names in evaluation['scores'].items():
                         if metric not in obj.metrics:
                             raise ValueError('Оценки не соответствуют выбранным метрикам.')
@@ -96,6 +111,8 @@ class Experiment:
         settings.validate()
         if not cases or not connections:
             raise ValueError('Добавьте исходные наборы и выберите модели.')
+        if any(c.references for c in cases) and (not all(c.references for c in cases) or len({(c.source_language,c.target_language) for c in cases})!=len(cases)):
+            raise ValueError('Для индекса нужны уникальные направления с эталонами.')
         if evaluate and not metrics:
             raise ValueError('Для оценки переводов выберите хотя бы одну метрику.')
         if len({c.id for c in cases}) != len(cases) or len({c.id for c in connections}) != len(connections) or len({c.name for c in connections}) != len(connections):
@@ -107,6 +124,8 @@ class Experiment:
         for connection in connections:
             connection.validate()
             validate_reasoning_control(connection, settings)
+            if any(c.references for c in cases) and connection.name in ('id','reference'):
+                raise ValueError('Названия id и reference зарезервированы в корпусе с эталонами.')
             if connection.languages:
                 missing = {code for case in cases for code in (case.source_language,case.target_language)}-set(connection.languages)
                 if missing:
@@ -138,8 +157,15 @@ class Experiment:
         with self.mutex:
             self.state.update(values)
 
-    def persist(self):
-        raw = {'version':1,'id':self.id,'cases':[{'id':c.id,'source_language':c.source_language,'target_language':c.target_language,'sources':list(c.sources),'filename':c.filename} for c in self.cases], 'connections':[c.public() for c in self.connections], 'settings':self.settings.public(), 'metrics':list(self.metrics),'evaluate':self.evaluate,'run':self.snapshot()}
+    def index_report(self, state):
+        if self.evaluate and 'metricx' in self.metrics and state['finished']:
+            return report(self.cases,[c.name for c in self.connections],state['evaluations'])
+        return None
+
+    def persist(self, final=False):
+        raw = {'version':1,'id':self.id,'cases':[asdict(c) for c in self.cases], 'connections':[c.public() for c in self.connections], 'settings':self.settings.public(), 'metrics':list(self.metrics),'evaluate':self.evaluate,'run':self.snapshot()}
+        raw['run']['finished'] = final
+        raw['index'] = self.index_report(raw['run'])
         target = self.directory/'experiment.json'
         temporary = target.with_suffix('.tmp')
         temporary.write_text(json.dumps(raw, ensure_ascii=False, allow_nan=False, indent=2), encoding='utf-8')
@@ -164,7 +190,7 @@ class Experiment:
             translations = {connection.name:[row['text'] for row in self.records[case.id][connection.id]] for connection in self.connections if all(row['status']=='ok' for row in self.records[case.id][connection.id])}
         if not translations:
             return None
-        return Dataset(list(case.sources),translations,case.source_language,case.target_language).validate()
+        return Dataset(list(case.sources),translations,case.source_language,case.target_language,list(case.references) or None,case.segment_ids).validate()
 
     def retry(self, connections):
         if not self.snapshot()['finished']:
@@ -217,7 +243,7 @@ class Experiment:
                         attempts += 1
                         with self.mutex:
                             self.records[case.id][connection.id][index] = row
-                            done = sum(r['status']!='pending' for names in self.records.values() for rows in names.values() for r in rows)
+                            done = self.state['done'] + 1
                         remaining = self.state['total']-done
                         self.update(done=done,eta=(time.monotonic()-started)/attempts*remaining)
                         self.persist()
@@ -261,8 +287,13 @@ class Experiment:
             self.update(status='Ошибка выполнения')
         finally:
             self.current_job = None
-            self.update(finished=True,active_model=None,eta=None)
-            self.persist()
+            self.update(active_model=None,eta=None)
+            try:
+                self.persist(final=True)
+            except OSError as exc:
+                self.update(status='Ошибка сохранения',errors=[str(exc)])
+            finally:
+                self.update(finished=True)
 
     def translation_rows(self):
         snap = self.snapshot()
@@ -271,5 +302,5 @@ class Experiment:
             for connection in self.connections:
                 for index, row in enumerate(snap['records'][case.id][connection.id]):
                     usage = row.get('usage') or {}
-                    result.append({'Набор':case.id,'Язык оригинала':language_label(case.source_language),'Язык перевода':language_label(case.target_language),'Сегмент':index+1,'Исходный текст':case.sources[index],'Модель':connection.name,'Перевод':row['text'] if row['text'] is not None else '', 'Статус':{'ok':'Получен','error':'Ошибка','pending':'Не выполнен'}[row['status']],'Ошибка':row['error'],'Время, с':row.get('seconds'),'API':connection.protocol,'Модель API':connection.model,'Адрес API':connection.url,'Модель из ответа':row.get('response_model'),'Токены входа':usage.get('input_tokens'),'Токены выхода':usage.get('output_tokens'),'Всего токенов':usage.get('total_tokens')})
+                    result.append({'Набор':case.id,'ID':case.segment_ids[index] if case.references else index+1,'Эталон':case.references[index] if case.references else '','Язык оригинала':language_label(case.source_language),'Язык перевода':language_label(case.target_language),'Сегмент':index+1,'Исходный текст':case.sources[index],'Модель':connection.name,'Перевод':row['text'] if row['text'] is not None else '', 'Статус':{'ok':'Получен','error':'Ошибка','pending':'Не выполнен'}[row['status']],'Ошибка':row['error'],'Время, с':row.get('seconds'),'API':connection.protocol,'Модель API':connection.model,'Адрес API':connection.url,'Модель из ответа':row.get('response_model'),'Токены входа':usage.get('input_tokens'),'Токены выхода':usage.get('output_tokens'),'Всего токенов':usage.get('total_tokens')})
         return result

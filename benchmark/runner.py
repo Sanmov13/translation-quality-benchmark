@@ -1,4 +1,5 @@
 import copy
+from dataclasses import asdict
 import json
 import threading
 import time
@@ -18,6 +19,11 @@ class Job:
         self.metrics = [m for m in ('comet', 'metricx') if m in metrics]
         validate_pair(dataset.source_language, dataset.target_language, self.metrics)
         self.config = config or read_config()
+        if dataset.references is not None and 'comet' in self.metrics:
+            if 'comet_reference' not in self.config:
+                raise ValueError('Добавьте раздел [comet_reference] из config.example.toml.')
+            self.config = copy.deepcopy(self.config)
+            self.config['comet'].update(self.config['comet_reference'])
         self.cancel = threading.Event()
         self.mutex = threading.Lock()
         self.id = uuid.uuid4().hex
@@ -40,7 +46,11 @@ class Job:
 
     def persist(self):
         state = self.snapshot()
-        payload = {'dataset': {'sources': self.dataset.sources, 'translations': self.dataset.translations, 'source_language': self.dataset.source_language, 'target_language': self.dataset.target_language}, 'run': state}
+        payload = {'dataset': asdict(self.dataset), 'run': state}
+        if self.dataset.references is not None and 'metricx' in state['scores']:
+            from .index import VERSION, mean_square, normalized
+            payload['direction_index'] = {'formula': VERSION, 'values': {
+                name:normalized(mean_square(values)) for name,values in state['scores']['metricx'].items()}}
         path = Path(self.config['storage']['results']) / f'{self.id}.json'
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2), encoding='utf-8')
@@ -77,8 +87,13 @@ class Job:
                     version = identity(metric, self.config)
                     with self.mutex:
                         self.state['versions'][metric] = version
+                    if self.dataset.references is not None:
+                        from .cache import digest
+                        version['reference_digest'] = digest(self.dataset.references)
                     keys = {name: cache.key(version, self.dataset.sources, texts, (self.dataset.source_language, self.dataset.target_language)) for name, texts in self.dataset.translations.items()}
                     found = {name: cache.get(key, self.dataset.count) for name, key in keys.items()}
+                    if metric=='metricx':
+                        found={n:v if v and all(0<=x<=25 for x in v) else None for n,v in found.items()}
                     missing = [name for name, value in found.items() if value is None]
                     origins = {name: 'Рассчитано заново' if name in missing else 'Из кэша' for name in found}
                     if missing:
@@ -97,6 +112,8 @@ class Job:
                         if self.cancel.is_set():
                             raise Cancelled()
                         values = read_result(metric, output, rows)
+                        if metric=='metricx' and any(not 0<=v<=25 for v in values):
+                            raise ValueError('MetricX вне шкалы 0–25.')
                         for index, name in enumerate(missing):
                             found[name] = values[index*self.dataset.count:(index+1)*self.dataset.count]
                             cache.put(keys[name], found[name])

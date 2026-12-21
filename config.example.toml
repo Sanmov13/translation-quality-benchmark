@@ -5,6 +5,10 @@ model = 'Unbabel/wmt22-cometkiwi-da'
 revision = '1ad785194e391eebc6c53e2d0776cada8f83179a'
 batch_size = 1
 
+[comet_reference]
+model = 'Unbabel/wmt22-comet-da'
+revision = '2760a223ac957f30acfb18c8aa649b01cf1d75f2'
+
 [metricx]
 python = 'F:\MetricX Google\metricx\venv\Scripts\python.exe'
 cwd = 'F:\MetricX Google\metricx'

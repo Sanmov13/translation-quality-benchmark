@@ -25,6 +25,11 @@ def main():
     model.half()
     model.set_embedding_cache()
     data = [{'src': r['source'], 'mt': r['hypothesis']} for r in raw]
+    if model.requires_references() != bool(raw[0]['reference']):
+        raise ValueError('COMET checkpoint does not match the requested reference mode')
+    if model.requires_references():
+        for sample,row in zip(data,raw):
+            sample['ref'] = row['reference']
     # Installed COMET restores input ordering when length_batching=True.
     result = model.predict(data, batch_size=args.batch_size, gpus=0, num_workers=0)
     scores = [float(score) for score in result.scores]

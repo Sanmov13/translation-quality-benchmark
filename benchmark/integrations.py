@@ -6,7 +6,7 @@ from .config import ROOT
 
 
 def records(dataset, names=None):
-    return [{'source': src, 'hypothesis': dataset.translations[name][i], 'reference': '', 'model_id': name, 'segment_id': i + 1}
+    return [{'source': src, 'hypothesis': dataset.translations[name][i], 'reference': dataset.references[i] if dataset.references is not None else '', 'model_id': name, 'segment_id': i + 1}
             for name in (names if names is not None else dataset.translations) for i, src in enumerate(dataset.sources)]
 
 
@@ -23,6 +23,8 @@ def prepare_metricx(config, rows, directory):
     source.write_text(''.join(json.dumps(r, ensure_ascii=False)+'\n' for r in rows), encoding='utf-8')
     cfg = config['metricx']
     command = [cfg['python'], '-m', 'metricx24.predict', '--tokenizer', cfg['tokenizer'], '--model_name_or_path', cfg['model'], '--max_input_length', str(cfg['max_input_length']), '--batch_size', str(cfg['batch_size']), '--input_file', str(source), '--output_file', str(output), '--qe']
+    if rows[0]['reference']:
+        command.remove('--qe')
     return command, output
 
 

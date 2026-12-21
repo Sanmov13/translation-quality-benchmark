@@ -18,6 +18,8 @@ class Dataset:
     translations: dict[str, list[str]]
     source_language: str = 'ru'
     target_language: str = 'en'
+    references: list[str] | None = None
+    segment_ids: tuple[str, ...] = ()
 
     @property
     def count(self):
@@ -40,6 +42,13 @@ class Dataset:
         for name, texts in self.translations.items():
             if len(texts) != self.count:
                 raise InputError(f'{name}: {len(texts)} строк, source: {self.count}. Проверьте строки {min(len(texts), self.count) + 1}–{max(len(texts), self.count)}; восстановите соответствие строк перед запуском.')
+        if self.references is not None:
+            from .corpus import validate_refs
+            validate_refs(self.sources,self.references,self.segment_ids)
+            for name,texts in self.translations.items():
+                for i,text in enumerate(texts,1):
+                    if not text.strip():
+                        raise InputError(f'{name}, сегмент {i}. Пустой перевод в корпусе с эталонами.')
         return self
 
 

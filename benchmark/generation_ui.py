@@ -16,7 +16,8 @@ from .languages import available_languages, language_label
 from .results import LABELS, summary
 from .translation_api import GenerationSettings, build_request, test_connection
 
-PRESET_PAIRS = ['en->ru','ru->en','tr->en','en->tr','tr->ru','ru->tr']
+from .corpus import PAIRS as PRESET_PAIRS, PROMPT, parallel_cases, corpus_id
+from dataclasses import replace
 PROTOCOL_LABELS = {'hf':'Hugging Face','chat':'Chat Completions','completions':'Completions (текстовый prompt)','responses':'Responses API'}
 AUTH_LABELS = {'bearer':'Bearer-токен','header':'Ключ в заголовке','none':'Без авторизации'}
 
@@ -36,6 +37,8 @@ def active_connections():
 
 def connections_ui(busy):
     st.subheader('1. Подключения к моделям')
+    if st.session_state.get('clear_changed_endpoint'):
+        st.session_state['api_key_'+st.session_state.pop('clear_changed_endpoint')] = ''
     if st.session_state.get('next_connection_editor'):
         st.session_state.connection_editor = st.session_state.pop('next_connection_editor')
     if st.session_state.pop('clear_draft_secret',False):
@@ -83,6 +86,8 @@ def connections_ui(busy):
             updated = [c for c in profiles if c.id!=connection.id]+[connection]
             save_connections(updated)
             st.session_state.connections = updated
+            if profile and (profile.url,profile.auth,profile.header)!=(connection.url,connection.auth,connection.header):
+                st.session_state.clear_changed_endpoint = connection.id
             if profile is None:
                 st.session_state['api_key_'+connection.id] = secret if auth!='none' else ''
                 st.session_state['generation_models'] = st.session_state.get('generation_models',[])+[connection.id]
@@ -114,7 +119,7 @@ def connections_ui(busy):
     return [c for c in active_connections() if c.id in selected_ids]
 
 
-def sources_ui(metrics,busy,table):
+def sources_ui(metrics,busy,table,reference_mode):
     st.subheader('2. Языковые направления и исходные тексты')
     allowed = available_languages(metrics)
     existing = st.session_state.get('pair_options',PRESET_PAIRS)
@@ -138,6 +143,20 @@ def sources_ui(metrics,busy,table):
     st.button('Добавить направление',on_click=add_pair,key='add_generation_pair',disabled=busy)
     if st.session_state.get('pair_error'):
         st.error(st.session_state.pop('pair_error'))
+    if reference_mode:
+        uploaded=st.file_uploader('Корпус · одна таблица с колонками id и кодами языков (en, ru, tr)',type=['docx','csv','xlsx'],key='parallel_corpus',disabled=busy)
+        if not uploaded or not pairs:
+            return [],False
+        try:
+            cases=parallel_cases(uploaded.name,uploaded.getvalue(),pairs,metrics)
+        except ValueError as exc:
+            st.error(str(exc))
+            return [],False
+        st.caption(f'Сегментов на направление — {len(cases[0].sources)} · версия {corpus_id(cases)[:12]}. Эталоны остаются локально.')
+        with st.expander('Проверить соответствие строк'):
+            table([{'Направление':c.label,'ID':key,'Оригинал':src,'Эталон':ref}
+                   for c in cases for key,src,ref in zip(c.segment_ids[:3],c.sources,c.references)])
+        return cases,True
     st.caption('Загрузите один исходный набор на каждый язык оригинала. Он будет использован для всех выбранных направлений из этого языка. В CSV/XLSX и DOCX-таблице используется первый столбец source; переводы пока не нужны.')
     docx_mode = st.selectbox('Как читать исходные DOCX',['paragraphs','table'],format_func=lambda value:'Абзацы: один абзац — сегмент' if value=='paragraphs' else 'Таблица: одна строка — сегмент, первый столбец source',key='source_docx_mode',disabled=busy)
     originals = {}
@@ -159,7 +178,7 @@ def sources_ui(metrics,busy,table):
 
 def instruction_ui(busy):
     st.subheader('3. Общая инструкция и параметры')
-    instruction = st.text_area('Инструкция перевода для всех моделей',key='generation_instruction',height=160,disabled=busy,help='Введите свою инструкцию сейчас или перед запуском. Можно использовать {source_language} и {target_language}; они будут заменены кодами языков, например en и ru. Направление также указывается отдельными строками в инструкции запроса. Исходный сегмент передаётся без изменений.')
+    instruction = st.text_area('Инструкция перевода для всех моделей',value=PROMPT,key='generation_instruction',height=160,disabled=busy,help='Введите свою инструкцию сейчас или перед запуском. Можно использовать {source_language} и {target_language}; они будут заменены кодами языков, например en и ru. Направление также указывается отдельными строками в инструкции запроса. Исходный сегмент передаётся без изменений.')
     columns = st.columns(2)
     max_tokens = columns[0].number_input('Максимум токенов ответа',min_value=1,max_value=1000000,value=1024,key='generation_max_tokens',disabled=busy,help='Один лимит для всех моделей. Если сервер сообщает об обрезанном ответе, этот перевод не принимается. Для нового лимита начните новый эксперимент.')
     timeout = columns[1].number_input('Ожидание одного запроса, секунд',min_value=1,max_value=600,value=90,key='generation_timeout',disabled=busy)
@@ -173,6 +192,11 @@ def render_experiment(experiment,render_results,table):
     state = experiment.snapshot()
     # A live browser session can still hold settings created before this field existed.
     reasoning_disabled = getattr(experiment.settings,'disable_reasoning',False)
+    index = experiment.index_report(state)
+    if index:
+        st.subheader('Общий индекс по направлениям · выше лучше')
+        st.caption(f"{index['formula']} · корпус {index['corpus'][:12]} · прочерк означает неполное покрытие")
+        table(index['models'])
     st.subheader('Ход эксперимента')
     st.write('Статус: '+state['status'])
     st.caption('Reasoning этого эксперимента: '+('запрошено отключение' if reasoning_disabled else 'настройка сервера'))
@@ -184,7 +208,8 @@ def render_experiment(experiment,render_results,table):
             st.caption(pair_label(state['active_pair'])+' · '+str(state['active_model'] or ''))
     elif state.get('evaluation_progress'):
         progress = state['evaluation_progress']
-        st.caption(pair_label(state['active_pair'])+' · '+LABELS.get(progress['active'],progress['status']))
+        label = 'COMET DA' if experiment.cases[0].references and progress['active']=='comet' else LABELS.get(progress['active'],progress['status'])
+        st.caption(pair_label(state['active_pair'])+' · '+label)
         st.progress(min(1.0,progress['done']/progress['total']) if progress['total'] else 0)
         st.caption(f'Оценено пар «сегмент–модель»: {progress["done"]}/{progress["total"]}')
     if not state['finished'] and st.button('Отменить эксперимент',key='cancel_experiment'):
@@ -204,7 +229,7 @@ def render_experiment(experiment,render_results,table):
         page = st.number_input('Страница переводов (по 25 строк)',min_value=1,max_value=max(1,(len(rows)+24)//25),value=1,key='generation_rows_page')
         visible = rows[(page-1)*25:page*25]
         table([{key:row[key] for key in ('Набор','Сегмент','Исходный текст','Модель','Перевод','Статус','Ошибка')} for row in visible])
-    if state['finished'] and (any(row['status']!='ok' for models in state['records'].values() for rows in models.values() for row in rows) or any(value['errors'] for value in state['evaluations'].values())):
+    if state['finished'] and (state['status'] in ('Отменено','Прервано в предыдущем сеансе','Ошибка выполнения') or any(row['status']!='ok' for models in state['records'].values() for rows in models.values() for row in rows) or any(value['errors'] for value in state['evaluations'].values())):
         st.caption('Повтор использует инструкцию и параметры этого эксперимента. Успешные переводы повторно не запрашиваются; можно обновить ключи в подключениях.')
         if st.button('Повторить неудачные запросы / оценку',key='retry_experiment'):
             try:
@@ -213,13 +238,13 @@ def render_experiment(experiment,render_results,table):
             except ValueError as exc:
                 st.error(str(exc))
     if state['evaluations']:
-        pair = st.selectbox('Результаты оценки по направлению',list(state['evaluations']),format_func=pair_label,key='generation_result_pair')
+        pair = st.selectbox('Результаты оценки по направлению',list(state['evaluations']),format_func=lambda p:next(c.label for c in experiment.cases if c.id==p),key='generation_result_pair')
         case = next(c for c in experiment.cases if c.id==pair)
         evaluation = state['evaluations'][pair]
         current = experiment.complete_dataset(case)
         if current is not None:
             included = evaluation.get('evaluated_models',list(current.translations))
-            dataset = Dataset(current.sources,{name:current.translations[name] for name in included},case.source_language,case.target_language)
+            dataset = replace(current,translations={name:current.translations[name] for name in included})
             for metric,message in evaluation['errors'].items():
                 st.error(f'{metric}: {message}')
             render_results(dataset,evaluation)
@@ -231,7 +256,7 @@ def render_experiment(experiment,render_results,table):
         dataset = experiment.complete_dataset(case)
         if dataset is None:
             continue
-        rows = [{'source':source,**{name:values[index] for name,values in dataset.translations.items()}} for index,source in enumerate(dataset.sources)]
+        rows = [{**({'id':case.segment_ids[index],'source':source,'reference':case.references[index]} if case.references else {'source':source}),**{name:values[index] for name,values in dataset.translations.items()}} for index,source in enumerate(dataset.sources)]
         content = csv_bytes(rows)
         filename = f'{case.source_language}-{case.target_language}_{digest(case.id)[:8]}_translations.csv'
         path = experiment.directory/filename
@@ -247,11 +272,17 @@ def render_experiment(experiment,render_results,table):
         dataset = experiment.complete_dataset(case)
         if evaluation and evaluation['scores'] and dataset:
             included = evaluation.get('evaluated_models',list(dataset.translations))
-            evaluated = Dataset(dataset.sources,{name:dataset.translations[name] for name in included},case.source_language,case.target_language)
+            evaluated = replace(dataset,translations={name:dataset.translations[name] for name in included})
             summaries.extend(summary(evaluated,evaluation['scores']))
     parameters = [{'Модель':connection.name,'API':connection.protocol,'Адрес':connection.url,'Идентификатор модели':connection.model,'Авторизация':connection.auth,'Инструкция':experiment.settings.instruction,'Лимит ответа':experiment.settings.max_tokens,'Температура':experiment.settings.temperature,'Ожидание, с':experiment.settings.timeout,'Reasoning': 'Запрошено отключение' if reasoning_disabled else 'Настройка сервера'} for connection in experiment.connections]
+    extra={}
+    if index:
+        extra={'Общий индекс':index['models']}
+        st.download_button('CSV · общий индекс',csv_bytes(index['models']),file_name='index.csv',mime='text/csv')
+        for row in parameters:
+            row.update({'Корпус':index['corpus'],'Формула':index['formula']})
     try:
-        xlsx = xlsx_bytes({'Переводы':rows,'Итоги':summaries,'Параметры':parameters})
+        xlsx = xlsx_bytes({**extra,'Переводы':rows,'Итоги':summaries,'Параметры':parameters})
         (experiment.directory/'experiment.xlsx').write_bytes(xlsx)
         st.download_button('XLSX · переводы, итоги и параметры',xlsx,file_name='experiment.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='generation_report_xlsx')
     except ValueError as exc:
@@ -260,11 +291,11 @@ def render_experiment(experiment,render_results,table):
     st.caption('Эксперимент сохранён: '+str(experiment.directory))
 
 
-def render_generation(metrics,render_results,table):
+def render_generation(metrics,render_results,table,reference_mode=False):
     experiment = st.session_state.get('experiment')
     busy = bool(experiment and not experiment.snapshot()['finished'])
     connections = connections_ui(busy)
-    cases,all_sources = sources_ui(metrics,busy,table)
+    cases,all_sources = sources_ui(metrics,busy,table,reference_mode)
     settings = instruction_ui(busy)
     with st.expander('Открыть сохранённый эксперимент'):
         saved_root = Path(read_config()['storage']['results'])/'experiments'
@@ -312,6 +343,8 @@ def render_generation(metrics,render_results,table):
             except ValueError as exc:
                 st.error(str(exc))
             st.caption('Показаны инструкция, параметры и первый исходный сегмент. Ключ авторизации здесь не отображается.')
+    if reference_mode and 'metricx' not in metrics:
+        st.caption('Для общего индекса требуется MetricX.')
     evaluate = st.checkbox('После получения переводов выполнить оценку выбранными метриками',value=True,key='evaluate_generated',disabled=busy)
     checked = st.checkbox('Я проверил(а) исходные наборы и общую инструкцию',key='generation_reviewed',disabled=busy)
     requests = sum(len(case.sources)*len(connections) for case in cases)

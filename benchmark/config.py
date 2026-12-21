@@ -17,7 +17,7 @@ def read_config():
 
 
 def environment(config):
-    env = os.environ.copy()
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith('BENCHMARK_KEY_')}
     runtime = Path(config['storage']['runtime'])
     for name, subdir in [('HF_DATASETS_CACHE', 'datasets'), ('HF_MODULES_CACHE', 'modules'), ('TMP', 'tmp'), ('TEMP', 'tmp')]:
         path = runtime / subdir

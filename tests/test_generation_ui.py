@@ -41,6 +41,10 @@ class GenerationUiTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.text_input(key='api_key_'+profile.id).value,'TEST_UPDATED_KEY_NOT_REAL')
             self.assertNotIn('TEST_UPDATED_KEY_NOT_REAL',(Path(directory)/'connections.json').read_text())
+            app.text_input(key='connection_url_'+profile.id+'_chat').set_value('https://example.invalid/v1/chat/completions')
+            app.button(key='save_connection').click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.text_input(key='api_key_'+profile.id).value,'')
             app.selectbox(key='connection_editor').select('new').run()
             self.assertEqual(app.text_input(key='draft_api_key').value,'')
 

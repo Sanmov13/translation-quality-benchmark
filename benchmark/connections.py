@@ -37,8 +37,8 @@ class Connection:
         if self.protocol not in PROTOCOLS or self.auth not in AUTH_MODES:
             raise ValueError('Неизвестный формат API или способ авторизации.')
         parsed = urlsplit(self.url)
-        credential_parameters = {'api_key','api-key','apikey','access_token','token','key','authorization','password','secret','signature','sig'}
-        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or any(key.lower() in credential_parameters for key,_ in parse_qsl(parsed.query)):
+        credential_parameters = {'api_key','api-key','apikey','access_token','token','key','authorization','password','secret','signature','sig','x-api-key','client_secret','auth','x-amz-signature'}
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or any(key.lower() in credential_parameters for key,_ in parse_qsl(parsed.query,keep_blank_values=True)):
             raise ValueError('Нужен полный HTTP(S) URL метода API без логина, ключа или фрагмента. Ключ указывается отдельно; обычные параметры URL, например api-version, допускаются.')
         try:
             parsed.port
@@ -76,6 +76,8 @@ def load_connections(path=None):
         raw = json.loads(path.read_text(encoding='utf-8'))
         if raw['version'] != 1:
             raise ValueError('Неподдерживаемая версия настроек подключений.')
+        if any('secret' in item for item in raw['connections']):
+            raise ValueError('Удалите поле secret из файла. Ключи вводятся отдельно.')
         result = [Connection(**{**item, 'languages': tuple(item.get('languages', ()))}) for item in raw['connections']]
         for connection in result:
             connection.validate(require_secret=False)
