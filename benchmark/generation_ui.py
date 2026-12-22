@@ -16,7 +16,7 @@ from .languages import available_languages, language_label
 from .results import LABELS, summary
 from .translation_api import GenerationSettings, build_request, test_connection
 
-from .corpus import PAIRS as PRESET_PAIRS, PROMPT, parallel_cases, corpus_id
+from .corpus import PAIRS as PRESET_PAIRS, DEFAULT_CORPUS, DEFAULT_PAIR, PROMPT, parallel_cases, corpus_id
 from dataclasses import replace
 PROTOCOL_LABELS = {'hf':'Hugging Face','chat':'Chat Completions','completions':'Completions (текстовый prompt)','responses':'Responses API'}
 AUTH_LABELS = {'bearer':'Bearer-токен','header':'Ключ в заголовке','none':'Без авторизации'}
@@ -128,7 +128,7 @@ def sources_ui(metrics,busy,table,reference_mode):
     if 'generation_pairs' in st.session_state:
         st.session_state.generation_pairs = [pair for pair in st.session_state.generation_pairs if pair in options]
     else:
-        st.session_state.generation_pairs = options
+        st.session_state.generation_pairs = [DEFAULT_PAIR] if DEFAULT_PAIR in options else []
     pairs = st.multiselect('Направления теста',options,format_func=pair_label,key='generation_pairs',disabled=busy)
     columns = st.columns(2)
     source = columns[0].selectbox('Добавить направление: язык оригинала',allowed,index=allowed.index('en'),format_func=language_label,key='extra_source_language',disabled=busy)
@@ -144,12 +144,20 @@ def sources_ui(metrics,busy,table,reference_mode):
     if st.session_state.get('pair_error'):
         st.error(st.session_state.pop('pair_error'))
     if reference_mode:
-        uploaded=st.file_uploader('Корпус · одна таблица с колонками id и кодами языков (en, ru, tr)',type=['docx','csv','xlsx'],key='parallel_corpus',disabled=busy)
-        if not uploaded or not pairs:
+        uploaded=st.file_uploader('Другой корпус с колонками id и кодами языков (например, ru и en)',type=['docx','csv','xlsx'],key='parallel_corpus',disabled=busy)
+        if not pairs:
             return [],False
         try:
-            cases=parallel_cases(uploaded.name,uploaded.getvalue(),pairs,metrics)
-        except ValueError as exc:
+            if uploaded:
+                name,data = uploaded.name,uploaded.getvalue()
+            elif DEFAULT_CORPUS.is_file():
+                name,data = DEFAULT_CORPUS.name,DEFAULT_CORPUS.read_bytes()
+                st.caption('Используется локальный корпус data/corpus.xlsx.')
+            else:
+                st.caption('Загрузите таблицу корпуса или поместите её в data/corpus.xlsx.')
+                return [],False
+            cases=parallel_cases(name,data,pairs,metrics)
+        except (ValueError,OSError) as exc:
             st.error(str(exc))
             return [],False
         st.caption(f'Сегментов на направление — {len(cases[0].sources)} · версия {corpus_id(cases)[:12]}. Эталоны остаются локально.')

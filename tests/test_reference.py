@@ -68,6 +68,7 @@ class ReferenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch('benchmark.connections.ROOT',Path(folder)):
             app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run(timeout=30)
             app.toggle(key='reference_mode').set_value(True).run()
+            self.assertEqual(app.multiselect(key='ref_metrics').value, ['MetricX — меньше лучше'])
             app.radio(key='workflow').set_value('Получить переводы от моделей').run()
             app.file_uploader(key='parallel_corpus').upload('corpus.docx',table_docx(ROWS)).run()
             self.assertFalse(app.exception)

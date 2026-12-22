@@ -7,7 +7,7 @@ from pathlib import Path
 from getpass import getpass
 
 from benchmark.connections import load_connections
-from benchmark.corpus import PAIRS, PROMPT, parallel_cases, scored_table, corpus_id
+from benchmark.corpus import DEFAULT_CORPUS, DEFAULT_PAIR, PROMPT, parallel_cases, scored_table, corpus_id
 from benchmark.experiment import Experiment, SourceCase
 from benchmark.index import report
 from benchmark.languages import validate_pair
@@ -22,7 +22,7 @@ def main():
     commands=parser.add_subparsers(dest='action',required=True)
     for command in ('check','run'):
         sub=commands.add_parser(command)
-        sub.add_argument('corpus',type=Path)
+        sub.add_argument('corpus',type=Path,nargs='?',default=DEFAULT_CORPUS,help='По умолчанию data/corpus.xlsx')
         sub.add_argument('--pairs',nargs='+',help='en-ru ru-en tr-en en-tr tr-ru ru-tr')
     sub.add_argument('--models',nargs='+',required=True,help='Названия из connections.json')
     sub.add_argument('--connections',type=Path)
@@ -59,7 +59,7 @@ def main():
         result['runs']={k:{'id':v['id'],'errors':v['errors']} for k,v in runs.items()}
         emit(result)
         return int(any(v['errors'] for v in runs.values()) or any(r['Индекс, %'] is None for r in result['models']))
-    pairs=[p.replace('-','->') for p in args.pairs] if args.pairs else PAIRS
+    pairs=[p.replace('-','->') for p in args.pairs] if args.pairs else [DEFAULT_PAIR]
     cases=parallel_cases(args.corpus.name,args.corpus.read_bytes(),pairs,metrics)
     plan={'corpus':corpus_id(cases),'segments':{c.id:len(c.sources) for c in cases}}
     if args.action=='check':

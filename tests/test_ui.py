@@ -17,6 +17,8 @@ class FixtureRun:
 class UiTest(unittest.TestCase):
     def test_language_and_docx_controls(self):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run(timeout=30)
+        self.assertEqual(app.multiselect(key='qe_metrics').value, ['MetricX — меньше лучше'])
+        app.multiselect(key='qe_metrics').select('CometKiwi — больше лучше').run()
         self.assertEqual(len(app.selectbox(key='source_language').options), 85)
         app.multiselect[0].set_value(['MetricX — меньше лучше']).run()
         self.assertEqual(len(app.selectbox(key='source_language').options), 101)

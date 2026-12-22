@@ -4,8 +4,11 @@ from .inputs import InputError, table_rows, dataset_from_rows
 from .docx import docx_table_rows
 from .languages import validate_pair
 from .cache import digest
+from .config import ROOT
 
 PAIRS = ['en->ru','ru->en','tr->en','en->tr','tr->ru','ru->tr']
+DEFAULT_PAIR = 'ru->en'
+DEFAULT_CORPUS = ROOT / 'data' / 'corpus.xlsx'
 PROMPT = (r'Переведи один сегмент с языка {source_language} на язык {target_language}. '
           r'Дай точный технический перевод для интерфейса или документации ERP. '
           r'Сохрани смысл, отрицания, числа, единицы измерения, названия продуктов, '

@@ -154,7 +154,7 @@ workflow = st.radio('Режим работы',['Оценить готовые п
 st.subheader('Языки и метрики')
 reference_mode = st.toggle('Корпус с эталонами',key='reference_mode',disabled=running)
 metric_options = ['COMET DA — больше лучше' if reference_mode else LABELS['comet'], LABELS['metricx']]
-selected = st.multiselect('Метрики', metric_options, default=metric_options, disabled=running,key='ref_metrics' if reference_mode else 'qe_metrics')
+selected = st.multiselect('Метрики', metric_options, default=[LABELS['metricx']], disabled=running,key='ref_metrics' if reference_mode else 'qe_metrics')
 metric_codes = [('comet' if name.startswith(('Comet','COMET')) else 'metricx') for name in selected]
 if workflow=='Получить переводы от моделей':
     render_generation(metric_codes,render_results,table,reference_mode)
