@@ -88,3 +88,8 @@ temp/
 *.pth
 .DS_Store
 Thumbs.db
+
+# Approved benchmark corpus. Keep all other files in the root data directory local.
+!/data/
+/data/*
+!/data/corpus.xlsx

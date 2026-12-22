@@ -20,6 +20,7 @@ class PublicationRulesTest(unittest.TestCase):
             'results/experiment.json', 'validation/report.json',
             'runtime/server.pid', 'cache/model.json', 'uploads/source.docx',
             'experiments/run/report.md', 'data/source.csv',
+            'data/draft.xlsx', 'data/nested/corpus.xlsx', 'nested/data/corpus.xlsx',
             'source.txt', 'input.xlsx', 'translations.jsonl',
             'probe_comet.json', 'scripts/probe_comet.py',
         ]
@@ -28,6 +29,7 @@ class PublicationRulesTest(unittest.TestCase):
             'TRANSLATION_GUIDE.md', 'config.example.toml',
             '.streamlit/config.toml', 'requirements.txt', 'requirements-lock.txt',
             'tests/unit_fixture.py', 'scripts/validate.py',
+            'data/corpus.xlsx',
         ]
         result = subprocess.run(
             ['git', '-c', 'safe.directory='+root.as_posix(),
