@@ -23,6 +23,7 @@ class PublicationRulesTest(unittest.TestCase):
             'data/draft.xlsx', 'data/nested/corpus.xlsx', 'nested/data/corpus.xlsx',
             'source.txt', 'input.xlsx', 'translations.jsonl',
             'probe_comet.json', 'scripts/probe_comet.py',
+            'translation-results-example.zip',
         ]
         source = [
             'app.py', 'benchmark/translation_api.py', 'README.md',

@@ -77,6 +77,7 @@ temp/
 *.tmp
 *.bak
 *.swp
+*.zip
 /probe_*
 /scripts/probe_*
 
