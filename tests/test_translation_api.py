@@ -1,9 +1,14 @@
 """Local HTTP contract tests; the server is a fixture, not an AI model."""
 import json
+import http.client
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
+import socket
+import ssl
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -81,6 +86,42 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ApiTests(unittest.TestCase):
+    def test_transport_diagnostics_explain_failure_without_echoing_keys(self):
+        secret = 'TEST_KEY_NOT_REAL'
+        for failure in (socket.gaierror(11001,secret), ConnectionResetError(10054,secret),
+                        ssl.SSLCertVerificationError(1,secret)):
+            with patch('benchmark.translation_api.http.client.HTTPConnection.request',side_effect=failure):
+                with self.assertRaises(TranslationError) as error:
+                    translate(self.connection(),'source','en','ru',GenerationSettings('Translate'),threading.Event())
+            message = str(error.exception)
+            self.assertIn(type(failure).__name__,message)
+            self.assertIn('соединение и отправка',message)
+            self.assertIn('errno=',message)
+            self.assertNotIn(secret,message)
+            self.assertNotIn(secret,''.join(traceback.format_exception(error.exception)))
+        with patch('benchmark.translation_api.http.client.HTTPConnection.getresponse',side_effect=http.client.RemoteDisconnected(secret)):
+            with self.assertRaises(TranslationError) as error:
+                translate(self.connection(),'source','en','ru',GenerationSettings('Translate'),threading.Event())
+            self.assertIn('RemoteDisconnected',str(error.exception))
+            self.assertIn('ожидание заголовков',str(error.exception))
+            self.assertNotIn(secret,str(error.exception))
+            self.assertNotIn(secret,''.join(traceback.format_exception(error.exception)))
+
+    def test_timeout_and_cancel_tracebacks_do_not_echo_original_error(self):
+        secret='TEST_KEY_NOT_REAL'
+        cancel=threading.Event()
+        with patch('benchmark.translation_api.http.client.HTTPConnection.request',side_effect=TimeoutError(secret)):
+            with self.assertRaises(TranslationError) as error:
+                translate(self.connection(),'source','en','ru',GenerationSettings('Translate'),cancel)
+            self.assertNotIn(secret,''.join(traceback.format_exception(error.exception)))
+        def interrupt(*args,**kwargs):
+            cancel.set()
+            raise ConnectionResetError(secret)
+        with patch('benchmark.translation_api.http.client.HTTPConnection.request',side_effect=interrupt):
+            with self.assertRaises(TranslationCancelled) as error:
+                translate(self.connection(),'source','en','ru',GenerationSettings('Translate'),cancel)
+            self.assertNotIn(secret,''.join(traceback.format_exception(error.exception)))
+
     def test_reasoning_disabled_in_requests_and_connection_probes(self):
         settings = GenerationSettings('Translate',max_tokens=128,disable_reasoning=True)
         source = '  data %1\\n\nnext line  '

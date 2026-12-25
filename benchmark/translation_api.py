@@ -127,6 +127,7 @@ def http_post(connection, payload, timeout, cancel):
                     return
     watcher = threading.Thread(target=cancel_request, daemon=True)
     watcher.start()
+    phase = 'формирование запроса'
     try:
         if cancel.is_set():
             raise TranslationCancelled()
@@ -134,9 +135,12 @@ def http_post(connection, payload, timeout, cancel):
         path = quote(parsed.path or '/',safe="/%:@-._~!$&'()*+,;=")
         if parsed.query:
             path += '?'+quote(parsed.query,safe="%=&:@-._~!$'()*+,;/")
+        phase = 'соединение и отправка'
         client.request('POST', path, body=body, headers=request_headers(connection))
         request_socket[0] = client.sock
+        phase = 'ожидание заголовков ответа'
         response = client.getresponse()
+        phase = 'чтение ответа'
         parts, size = [], 0
         while True:
             if cancel.is_set():
@@ -165,14 +169,34 @@ def http_post(connection, payload, timeout, cancel):
         raise
     except (TimeoutError, socket.timeout) as exc:
         if cancel.is_set():
-            raise TranslationCancelled() from exc
-        raise TranslationError('Истекло время ожидания ответа. Запрос автоматически не повторялся; его статус на сервере неизвестен.') from exc
+            raise TranslationCancelled() from None
+        raise TranslationError('Истекло время ожидания ответа. Запрос автоматически не повторялся; его статус на сервере неизвестен.') from None
     except (OSError, http.client.HTTPException, UnicodeError, ValueError) as exc:
         if cancel.is_set():
-            raise TranslationCancelled() from exc
+            raise TranslationCancelled() from None
         if expired.is_set():
-            raise TranslationError('Истекло время ожидания ответа. Запрос автоматически не повторялся; его статус на сервере неизвестен.') from exc
-        raise TranslationError('Не удалось получить ответ от сервера. Проверьте адрес, сеть и TLS-сертификат; запрос автоматически не повторялся.') from exc
+            raise TranslationError('Истекло время ожидания ответа. Запрос автоматически не повторялся; его статус на сервере неизвестен.') from None
+        descriptions = {
+            'gaierror': 'Не удалось определить адрес сервера через DNS.',
+            'ConnectionRefusedError': 'Сервер отказал в соединении.',
+            'ConnectionResetError': 'Соединение было сброшено.',
+            'ConnectionAbortedError': 'Соединение было прервано.',
+            'RemoteDisconnected': 'Соединение закрылось до получения HTTP-ответа.',
+            'IncompleteRead': 'Соединение оборвалось до получения полного ответа.',
+            'SSLCertVerificationError': 'Не прошла проверка TLS-сертификата.',
+            'SSLError': 'Ошибка защищённого TLS-соединения.',
+            'SSLEOFError': 'TLS-соединение неожиданно завершилось.',
+            'UnicodeEncodeError': 'Не удалось закодировать запрос или заголовки.',
+            'UnicodeDecodeError': 'Ответ сервера не читается как UTF-8.',
+        }
+        kind = type(exc).__name__
+        message = descriptions.get(kind, 'Не удалось получить ответ от сервера.')
+        diagnostic = f' Этап — {phase}. Тип ошибки — {kind}.'
+        for name in ('errno', 'winerror'):
+            code = getattr(exc, name, None)
+            if type(code) is int:
+                diagnostic += f' {name}={code}.'
+        raise TranslationError(message + diagnostic + ' Запрос автоматически не повторялся.') from None
     finally:
         stopped.set()
         client.close()
